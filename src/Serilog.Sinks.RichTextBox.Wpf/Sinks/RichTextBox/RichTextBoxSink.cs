@@ -32,14 +32,12 @@ namespace Serilog.Sinks.RichTextBox
     internal sealed class RichTextBoxSink : ILogEventSink, IDisposable
     {
         private const int MaxLinesPerTurn = 40;
-        private static readonly TimeSpan CoalesceWindow = TimeSpan.FromMilliseconds(16);
 
         private readonly IRichTextBox _richTextBox;
         private readonly RichTextOutputTemplateRenderer _formatter;
 
         private readonly ChannelReader<LogEvent> _messageReader;
         private readonly ChannelWriter<LogEvent> _messageWriter;
-        private readonly CancellationTokenSource _shutdown = new();
         private readonly Task _consumer;
         private int _disposeOnce;
 
@@ -71,64 +69,26 @@ namespace Serilog.Sinks.RichTextBox
 
         private async Task ProcessMessages()
         {
-            List<RichTextLine>? pending = null;
-            var announcedFailure = false;
             try
             {
-                while (true)
+                while (await _messageReader.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    if (pending == null)
+                    var batch = new List<RichTextLine>(MaxLinesPerTurn);
+                    FillBatch(batch);
+                    if (batch.Count == 0)
                     {
-                        if (!await _messageReader.WaitToReadAsync().ConfigureAwait(false))
-                        {
-                            break;
-                        }
-
-                        var batch = new List<RichTextLine>(MaxLinesPerTurn);
-                        FillBatch(batch);
-                        if (batch.Count < MaxLinesPerTurn && !_messageReader.Completion.IsCompleted)
-                        {
-                            await CoalesceAsync(batch).ConfigureAwait(false);
-                        }
-
-                        if (batch.Count == 0)
-                        {
-                            continue;
-                        }
-
-                        pending = batch;
+                        continue;
                     }
 
-                    var batchToWrite = pending;
-                    try
+                    if (await TryWriteAsync(batch).ConfigureAwait(false) || batch.Count == 1)
                     {
-                        await _richTextBox.WriteAsync(batchToWrite).ConfigureAwait(false);
-                        pending = null;
-                        announcedFailure = false;
+                        continue;
                     }
-                    catch (Exception ex)
+
+                    // The batch failed as a whole. Write each line on its own so only the lines that fail are dropped.
+                    foreach (var line in batch)
                     {
-                        if (!announcedFailure)
-                        {
-                            SelfLog.WriteLine("RichTextBox sink write failed: " + ex);
-                            announcedFailure = true;
-                        }
-
-                        if (_shutdown.IsCancellationRequested)
-                        {
-                            SelfLog.WriteLine("RichTextBox sink dropped " + batchToWrite.Count + " lines during shutdown.");
-                            break;
-                        }
-
-                        try
-                        {
-                            await Task.Delay(CoalesceWindow, _shutdown.Token).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException)
-                        {
-                            SelfLog.WriteLine("RichTextBox sink dropped " + batchToWrite.Count + " lines during shutdown.");
-                            break;
-                        }
+                        await TryWriteAsync([line]).ConfigureAwait(false);
                     }
                 }
             }
@@ -138,36 +98,30 @@ namespace Serilog.Sinks.RichTextBox
             }
         }
 
+        /// <summary>Writes the lines once. On failure they are dropped (never retried) and the failure goes to SelfLog.</summary>
+        private async Task<bool> TryWriteAsync(IReadOnlyList<RichTextLine> lines)
+        {
+            try
+            {
+                await _richTextBox.WriteAsync(lines).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (lines.Count == 1)
+                {
+                    SelfLog.WriteLine("RichTextBox sink dropped a line it could not write: " + ex);
+                }
+
+                return false;
+            }
+        }
+
         private void FillBatch(List<RichTextLine> batch)
         {
             while (batch.Count < MaxLinesPerTurn && _messageReader.TryRead(out var logEvent))
             {
                 batch.Add(FormatEvent(logEvent));
-            }
-        }
-
-        private async Task CoalesceAsync(List<RichTextLine> batch)
-        {
-            using var timeout = new CancellationTokenSource(CoalesceWindow);
-            while (batch.Count < MaxLinesPerTurn)
-            {
-                FillBatch(batch);
-                if (batch.Count >= MaxLinesPerTurn)
-                {
-                    return;
-                }
-
-                try
-                {
-                    if (!await _messageReader.WaitToReadAsync(timeout.Token).ConfigureAwait(false))
-                    {
-                        return;
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
             }
         }
 
@@ -213,7 +167,6 @@ namespace Serilog.Sinks.RichTextBox
 
             if (!consumer.IsCompleted)
             {
-                _shutdown.Cancel();
                 SelfLog.WriteLine("RichTextBox sink flush timed out.");
             }
         }

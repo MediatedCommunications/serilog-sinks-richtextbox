@@ -18,7 +18,6 @@ namespace Serilog.Sinks.RichTextBox.Output
         private static readonly object _placeholderSentinel = new();
 
         private readonly ConditionalWeakTable<FlowDocument, object> _droppedPlaceholder = new();
-
         internal int? RetainedLineLimit => Args.MaxItems is int max && max > 0 ? max : null;
 
         private static void StripTrailingNewlines(List<Paragraph> paragraphs)
@@ -180,18 +179,9 @@ namespace Serilog.Sinks.RichTextBox.Output
                 richTextBox.UpdateLayout();
                 if (richTextBox.ViewportHeight == 0 && richTextBox.ExtentHeight == 0)
                 {
-                    EventHandler? onLayout = null;
-                    onLayout = (_, _) =>
-                    {
-                        if (richTextBox.ViewportHeight == 0 && richTextBox.ExtentHeight == 0)
-                        {
-                            return;
-                        }
-
-                        richTextBox.LayoutUpdated -= onLayout;
-                        ScrollToFollow(richTextBox);
-                    };
-                    richTextBox.LayoutUpdated += onLayout;
+                    // Remove-then-add keeps exactly one handler per box, however many batches arrive while hidden.
+                    richTextBox.SizeChanged -= OnHiddenBoxSizeChanged;
+                    richTextBox.SizeChanged += OnHiddenBoxSizeChanged;
                     return;
                 }
 
@@ -200,6 +190,22 @@ namespace Serilog.Sinks.RichTextBox.Output
             catch
             {
             }
+        }
+
+        private void OnHiddenBoxSizeChanged(object sender, System.Windows.SizeChangedEventArgs e)
+        {
+            if (sender is not System.Windows.Controls.RichTextBox richTextBox)
+            {
+                return;
+            }
+
+            if (richTextBox.ViewportHeight == 0 && richTextBox.ExtentHeight == 0)
+            {
+                return;
+            }
+
+            richTextBox.SizeChanged -= OnHiddenBoxSizeChanged;
+            ScrollToFollow(richTextBox);
         }
 
         private void ScrollToFollow(System.Windows.Controls.RichTextBox richTextBox)

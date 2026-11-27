@@ -35,7 +35,6 @@ namespace Serilog
     /// </summary>
     public static class RichTextBoxSinkLoggerConfigurationExtensions
     {
-        private static readonly object _defaultSyncRoot = new();
         private const string _defaultRichTextBoxOutputTemplate = "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}";
         /// <summary>
         /// Writes log events to a <see cref="System.Windows.Controls.RichTextBox"/> control.
@@ -182,7 +181,7 @@ namespace Serilog
             var formatter = new RichTextOutputTemplateRenderer(appliedTheme, outputTemplate, formatProvider);
 
 
-            var richTextBox = new RichTextBoxImpl(dispatcherPriority, outputAppender, [.. documents]);
+            var richTextBox = new RichTextBoxImpl(dispatcherPriority, outputAppender, syncRoot, [.. documents]);
 
             var retainedLineLimit = outputAppender is ParagraphRichTextBoxOutputAppender paragraph
                 ? paragraph.RetainedLineLimit

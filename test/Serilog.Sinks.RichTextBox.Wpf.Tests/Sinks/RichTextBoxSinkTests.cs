@@ -38,17 +38,90 @@ namespace Serilog.Sinks.RichTextBox.Wpf.Tests.Sinks
         }
 
         [TestMethod]
-        public void FailedWriteIsRetriedBeforeFlushReturns()
+        public void FailedWriteIsDroppedNotRetried()
         {
-            var box = new RetryRichTextBox(failures: 2);
+            var box = new RetryRichTextBox(failures: 1);
             var logger = new LoggerConfiguration()
                 .WriteTo.RichTextBox(box)
                 .CreateLogger();
 
-            logger.Information("kept");
+            logger.Information("dropped");
             logger.Dispose();
 
-            Assert.Contains("kept", box.Content);
+            Assert.AreEqual(string.Empty, box.Content);
+        }
+
+        [TestMethod]
+        public void OnlyTheLinesThatFailAreDropped()
+        {
+            var box = new PoisonRichTextBox("poison");
+            var logger = new LoggerConfiguration()
+                .WriteTo.RichTextBox(box)
+                .CreateLogger();
+
+            logger.Information("before");
+            logger.Information("poison");
+            logger.Information("after");
+            logger.Dispose();
+
+            Assert.Contains("before", box.Content);
+            Assert.Contains("after", box.Content);
+            Assert.DoesNotContain("poison", box.Content);
+
+            // Once as part of a batch (if it shared one) and once on its own: never retried beyond that.
+            Assert.IsTrue(box.PoisonAttempts is >= 1 and <= 2, "poison attempts: " + box.PoisonAttempts);
+        }
+
+        private sealed class PoisonRichTextBox : IRichTextBox
+        {
+            private readonly string _poison;
+            private readonly StringBuilder _content = new();
+            private int _poisonAttempts;
+
+            public PoisonRichTextBox(string poison)
+            {
+                _poison = poison;
+            }
+
+            public int PoisonAttempts => Volatile.Read(ref _poisonAttempts);
+
+            public string Content
+            {
+                get
+                {
+                    lock (_content)
+                    {
+                        return _content.ToString();
+                    }
+                }
+            }
+
+            public bool CheckAccess() => false;
+
+            public Task WriteAsync(IReadOnlyList<RichTextLine> lines)
+            {
+                var text = new StringBuilder();
+                foreach (var line in lines)
+                {
+                    foreach (var fragment in line.Fragments)
+                    {
+                        text.Append(fragment.Text);
+                    }
+                }
+
+                if (text.ToString().Contains(_poison))
+                {
+                    Interlocked.Increment(ref _poisonAttempts);
+                    throw new InvalidOperationException("never succeeds");
+                }
+
+                lock (_content)
+                {
+                    _content.Append(text);
+                }
+
+                return Task.CompletedTask;
+            }
         }
 
         private sealed class RetryRichTextBox : IRichTextBox

@@ -31,10 +31,17 @@ namespace Serilog.Sinks.RichTextBox.Abstraction
         private readonly FlowDocument[] _richTextBoxes;
         private readonly ILookup<Dispatcher, FlowDocument> _richTextBoxesByDispatcher;
         private readonly IRichTextBoxOutputAppender _outputAppender;
+        private readonly object? _syncRoot;
 
         public RichTextBoxImpl(DispatcherPriority priority, IRichTextBoxOutputAppender outputAppender, params FlowDocument[] documents)
+            : this(priority, outputAppender, null, documents)
+        {
+        }
+
+        public RichTextBoxImpl(DispatcherPriority priority, IRichTextBoxOutputAppender outputAppender, object? syncRoot, params FlowDocument[] documents)
         {
             _priority = priority;
+            _syncRoot = syncRoot;
             _richTextBoxes = documents?.ToArray() ?? throw new ArgumentNullException(nameof(documents));
             _outputAppender = outputAppender ?? throw new ArgumentNullException(nameof(outputAppender));
 
@@ -78,6 +85,21 @@ namespace Serilog.Sinks.RichTextBox.Abstraction
         }
 
         private void Write(IReadOnlyList<RichTextLine> lines, IEnumerable<FlowDocument> documents)
+        {
+            if (_syncRoot is null)
+            {
+                WriteUnlocked(lines, documents);
+                return;
+            }
+
+            // Lets callers hold this lock (e.g. while clearing the document) to keep the sink from writing meanwhile.
+            lock (_syncRoot)
+            {
+                WriteUnlocked(lines, documents);
+            }
+        }
+
+        private void WriteUnlocked(IReadOnlyList<RichTextLine> lines, IEnumerable<FlowDocument> documents)
         {
             foreach (var document in documents)
             {
