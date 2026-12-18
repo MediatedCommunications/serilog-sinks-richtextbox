@@ -176,7 +176,9 @@ namespace Serilog.Sinks.RichTextBox.Output
         {
             try
             {
-                richTextBox.UpdateLayout();
+                // No forced layout here: ScrollToEnd/ScrollToHome are queued and applied on the next normal layout pass,
+                // against the new content. The sizes below are from the last pass, which is enough to tell a box that
+                // has never been laid out (hidden, or not yet shown) from one that has.
                 if (richTextBox.ViewportHeight == 0 && richTextBox.ExtentHeight == 0)
                 {
                     // Remove-then-add keeps exactly one handler per box, however many batches arrive while hidden.
